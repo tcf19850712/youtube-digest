@@ -139,11 +139,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "getCurrentTime") {
-    // Return the current video playback time (used by auto-scroll)
     const video = document.querySelector("video.html5-main-video");
+    const isAdPlaying = Boolean(video?.closest(".ad-showing"));
     sendResponse({
-      currentTime: video ? Math.floor(video.currentTime) : 0,
-      paused: video ? video.paused : true,
+      currentTime: video && !isAdPlaying ? video.currentTime : null,
+      videoId: new URLSearchParams(window.location.search).get("v"),
     });
     return false;
   }

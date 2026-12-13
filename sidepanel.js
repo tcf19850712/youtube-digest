@@ -97,6 +97,7 @@ function sendTranslationMessage(message) {
 // --- Auto-scroll state (follow video playback in transcript) ---
 let autoScrollEnabled = true; // True = scroll transcript to follow video playback
 let autoScrollInterval = null; // setInterval ID for polling video time
+let playbackRequestInterval = null;
 let lastAutoScrollTime = 0; // Timestamp of last programmatic scroll (ignores scroll events within 1s)
 
 // --- Transcript reading position state ---
@@ -376,6 +377,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (panelWindowId !== null && tab.windowId !== panelWindowId) return;
   const url = getNavigationUrl(changeInfo, tab);
   if (!url) return;
+  youtubeTabId = tabId;
   handleFrontTabUrl(url);
 });
 
@@ -387,6 +389,8 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
     const tab = await chrome.tabs.get(tabId);
     // Brand-new tabs may not have committed their URL yet — fall back to
     // the pending one so we judge where the tab is actually going.
+    if (!tab.active) return;
+    youtubeTabId = tabId;
     handleFrontTabUrl(tab.url || tab.pendingUrl || "");
   } catch (e) {
     // Tab closed before we could read it — nothing to do.
@@ -479,7 +483,9 @@ async function checkCurrentTab() {
     // page, so never fall back to background tabs.
     const tabs = await chrome.tabs.query({
       active: true,
-      lastFocusedWindow: true,
+      ...(panelWindowId === null
+        ? { lastFocusedWindow: true }
+        : { windowId: panelWindowId }),
     });
     const tab = tabs[0] || null;
 
@@ -2241,8 +2247,8 @@ function startPlaybackTracking() {
   document.getElementById("followPlaybackBtn").style.display =
     willRestoreReadingPosition ? "block" : "none";
 
-  // Poll video time every 500ms
-  autoScrollInterval = setInterval(() => playbackTrackingTick(), 500);
+  autoScrollInterval = setInterval(playbackTrackingTick, 250);
+  void playbackTrackingTick();
 
   // Listen for manual scrolls on the content area
   const contentArea = document.getElementById("contentArea");
@@ -2276,19 +2282,30 @@ function stopPlaybackTracking() {
  * YouTube tab and highlights + scrolls to the matching transcript entry.
  */
 async function playbackTrackingTick() {
-  try {
-    const result = await chrome.runtime.sendMessage({
-      action: "relayToContent",
-      payload: { action: "getCurrentTime" },
-    });
-
-    if (!result.success || !result.response) return;
-
-    const currentTime = result.response.currentTime || 0;
-    highlightActiveEntry(currentTime);
-  } catch (error) {
-    // Silently ignore — YouTube tab might be closed or navigated away
+  const interval = autoScrollInterval;
+  const tabId = youtubeTabId;
+  const videoId = currentVideoId;
+  if (!interval || tabId == null || !videoId || playbackRequestInterval === interval) {
+    return;
   }
+
+  playbackRequestInterval = interval;
+  let playback;
+  try {
+    playback = await chrome.tabs.sendMessage(tabId, { action: "getCurrentTime" });
+  } catch {
+    // The video tab may have closed or navigated away.
+  } finally {
+    if (playbackRequestInterval === interval) playbackRequestInterval = null;
+  }
+
+  if (
+    interval !== autoScrollInterval ||
+    tabId !== youtubeTabId ||
+    videoId !== currentVideoId
+  ) return;
+
+  highlightActiveEntry(playback?.videoId === videoId ? playback.currentTime : null);
 }
 
 /**
@@ -2319,37 +2336,25 @@ function highlightActiveEntry(currentSeconds) {
   const transcriptList = document.getElementById("transcriptList");
   if (!transcriptList) return;
 
-  const entries = transcriptList.querySelectorAll(".transcript-entry");
-  if (entries.length === 0) return;
-
-  // Find the entry whose time range contains the current playback time
+  const previousEntry = transcriptList.querySelector(".active-playback");
   let activeEntry = null;
-  entries.forEach((entry, index) => {
-    const entrySeconds = parseInt(entry.dataset.seconds);
-    const nextEntry = entries[index + 1];
-    const nextSeconds = nextEntry
-      ? parseInt(nextEntry.dataset.seconds)
-      : Infinity;
+  let activeStart = -Infinity;
 
-    if (currentSeconds >= entrySeconds && currentSeconds < nextSeconds) {
-      activeEntry = entry;
+  if (Number.isFinite(currentSeconds)) {
+    for (const entry of transcriptList.querySelectorAll(".transcript-entry")) {
+      const start = Number(entry.dataset.seconds);
+      if (start <= currentSeconds && start >= activeStart) {
+        activeEntry = entry;
+        activeStart = start;
+      }
     }
-  });
-
-  if (!activeEntry) return;
-
-  // Skip if this entry is already highlighted (no DOM thrashing)
-  if (activeEntry.classList.contains("active-playback")) return;
-
-  // Remove old highlight, add new one
-  entries.forEach((e) => e.classList.remove("active-playback"));
-  activeEntry.classList.add("active-playback");
-
-  // Only scroll if auto-scroll is enabled
-  if (autoScrollEnabled) {
-    lastAutoScrollTime = Date.now();
-    activeEntry.scrollIntoView({ behavior: "smooth", block: "center" });
   }
+
+  if (activeEntry === previousEntry) return;
+
+  previousEntry?.classList.remove("active-playback");
+  activeEntry?.classList.add("active-playback");
+  if (activeEntry && autoScrollEnabled) scrollToActiveEntry();
 }
 
 /**

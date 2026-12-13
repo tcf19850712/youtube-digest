@@ -879,13 +879,13 @@ body {
 
 /* Active playback highlight */
 .transcript-entry.active-playback {
-  background: var(--accent-dim);
-  border-left: 3px solid var(--accent);
+  background: rgba(200, 103, 79, 0.22);
+  box-shadow: inset 4px 0 0 var(--accent);
 }
 
 .transcript-entry.active-playback .transcript-time {
-  color: var(--accent);
-  font-weight: 600;
+  color: var(--accent-hover);
+  font-weight: 700;
 }
 
 /* Follow playback button — floating pill */
